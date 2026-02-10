@@ -87,9 +87,9 @@ define([], function () {
 
           if (isBackend) {
             var current = headers.get('x-dev-user');
-            if (!current || current === '{{x-dev-user}}' || current === 'undefined') {
-              headers.set('x-dev-user', String(moodleUser.userId));
-              console.log('🔧 Ajustando x-dev-user:', moodleUser.userId);
+            if (!current || current === '{{x-dev-user}}' || current === 'undefined' || current === 'guest') {
+              headers.set('x-dev-user', String(moodleUser.userEmail));
+              console.log('🔧 Ajustando x-dev-user:', moodleUser.userEmail);
             }
           }
 
