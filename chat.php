@@ -1,9 +1,7 @@
 <?php
 /**
- * Chat React (SEN.Ai) embutido no Moodle (somente usuários logados).
- * - Não cria widget flutuante aqui (o widget é carregado nas páginas do Moodle via AMD handshake)
- * - Injeta moodle_user (fallback) antes do React para evitar "Acesso Negado" no front
- * - Intercepta clique em "Sair" e redireciona para uma tela de saída (sem deslogar do Moodle)
+ * Container legado/compativel para abrir o React externo dentro do Moodle.
+ * Nao carrega mais bundle local.
  */
 
 require_once(__DIR__ . '/../../config.php');
@@ -13,132 +11,130 @@ if (isguestuser()) {
     redirect(new moodle_url('/login/index.php'));
 }
 
-// Chat id (sessão) opcional para reabrir conversa ao expandir
-$openSid = optional_param('sid', '', PARAM_TEXT);
+global $PAGE, $OUTPUT, $CFG;
 
-global $USER, $CFG, $PAGE, $OUTPUT;
+$pluginconfig = get_config('local_teste_dev');
+
+$reactappurl = '';
+if (!empty($CFG->local_teste_dev_react_app_url)) {
+    $reactappurl = trim((string)$CFG->local_teste_dev_react_app_url);
+} else if (!empty($pluginconfig->react_app_url)) {
+    $reactappurl = trim((string)$pluginconfig->react_app_url);
+}
+
+$allowedorigins = '';
+if (!empty($CFG->local_teste_dev_allowed_iframe_origins)) {
+    $allowedorigins = trim((string)$CFG->local_teste_dev_allowed_iframe_origins);
+} else if (!empty($pluginconfig->allowed_iframe_origins)) {
+    $allowedorigins = trim((string)$pluginconfig->allowed_iframe_origins);
+}
+
+$tokentransport = 'query';
+if (!empty($CFG->local_teste_dev_token_transport)) {
+    $tokentransport = trim((string)$CFG->local_teste_dev_token_transport);
+} else if (!empty($pluginconfig->token_transport)) {
+    $tokentransport = trim((string)$pluginconfig->token_transport);
+}
 
 $PAGE->set_context(context_system::instance());
 $PAGE->set_url(new moodle_url('/local/teste_dev/chat.php'));
 $PAGE->set_pagelayout('embedded');
-$PAGE->set_title('SEN.Ai - Chat');
+$PAGE->set_title(get_string('chattitle', 'local_teste_dev'));
 
-// Configurações para o AMD integration (override fetch, etc.)
-$integrationcfg = [
-    'userId'      => (int)$USER->id,
-    'userName'    => fullname($USER),
-    'userEmail'   => $USER->email,
-    'backendHost' => 'backend-311313028224.southamerica-east1.run.app',
-    'apiBaseUrl'  => 'https://backend-311313028224.southamerica-east1.run.app/api',
+$runtime = [
+    'reactAppUrl' => $reactappurl,
+    'allowedOrigins' => $allowedorigins,
+    'tokenTransport' => $tokentransport,
+    'generateTokenUrl' => (new moodle_url('/local/teste_dev/ajax/generate_token.php'))->out(false),
 ];
-
-// Vite manifest (para não "quebrar" quando o hash do bundle muda)
-$manifestpath = __DIR__ . '/react/.vite/manifest.json';
-$jsfile = null;
-$cssfiles = [];
-
-if (file_exists($manifestpath)) {
-    $manifest = json_decode(file_get_contents($manifestpath), true);
-
-    // primeiro entry com isEntry=true
-    foreach ($manifest as $key => $item) {
-        if (is_array($item) && !empty($item['isEntry'])) {
-            $jsfile = $item['file'] ?? null;
-            $cssfiles = $item['css'] ?? [];
-            break;
-        }
-    }
-
-    // fallback: chaves comuns
-    if (!$jsfile) {
-        foreach (['index.html', 'src/main.jsx', 'src/main.tsx'] as $k) {
-            if (!empty($manifest[$k])) {
-                $jsfile = $manifest[$k]['file'] ?? null;
-                $cssfiles = $manifest[$k]['css'] ?? [];
-                break;
-            }
-        }
-    }
-}
-
-// CSS do React (precisa ser requerido ANTES do header)
-if (!empty($cssfiles)) {
-    foreach ($cssfiles as $css) {
-        $PAGE->requires->css(new moodle_url('/local/teste_dev/react/' . $css, ['v' => time()]));
-    }
-} else {
-    // fallback (caso manifest não traga css)
-    $PAGE->requires->css(new moodle_url('/local/teste_dev/react/assets/index-CNiJhzKZ.css', ['v' => time()]));
-}
-
-// Chama AMD (sem inline script)
-$PAGE->requires->js_call_amd('local_teste_dev/integration', 'init', $integrationcfg);
-
-// Fallback: injeta usuário no sessionStorage e runtime API base (antes do React)
-$moodleUser = [
-    'userId' => (int)$USER->id,
-    'userName' => fullname($USER),
-    'userEmail' => $USER->email,
-    'fromMoodle' => true,
-];
-
-$logoutUrl = $CFG->wwwroot . '/local/teste_dev/logout.php';
-$apiBase = $integrationcfg['apiBaseUrl'];
-
-$PAGE->requires->js_init_code("
-(function() {
-  try {
-    var moodleUser = " . json_encode($moodleUser, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . ";
-    window.__MOODLE_USER__ = moodleUser;
-    window.__MOODLE_AUTHENTICATED__ = true;
-    try { sessionStorage.setItem('moodle_user', JSON.stringify(moodleUser)); } catch(e) {}
-    window.__SENAI_API_BASE_URL__ = " . json_encode($apiBase) . ";
-    window.__SENAI_OPEN_CHAT_SID__ = " . json_encode($openSid) . ";
-    if (window.__SENAI_OPEN_CHAT_SID__) { try { localStorage.setItem('senai_current_session_id', window.__SENAI_OPEN_CHAT_SID__); } catch(e) {} }
-    console.log('✅ (chat.php) moodle_user injetado:', moodleUser);
-  } catch(e) {
-    console.error('❌ (chat.php) falha ao injetar moodle_user:', e);
-  }
-
-  // Intercepta cliques em 'Sair' dentro do chat (sem deslogar do Moodle)
-  document.addEventListener('click', function(e) {
-    var t = e.target;
-    if (!t) return;
-    var text = (t.textContent || '').trim().toLowerCase();
-    if (text === 'sair') {
-      e.preventDefault();
-      e.stopPropagation();
-      try { sessionStorage.removeItem('moodle_user'); } catch(_) {}
-      window.location.href = " . json_encode($logoutUrl) . ";
-    }
-  }, true);
-})();
-");
 
 echo $OUTPUT->header();
 ?>
-
-<div id="root">
-  <div style="display:flex;justify-content:center;align-items:center;height:100vh;background:#f5f5f5;">
-    <div style="width:50px;height:50px;border:4px solid #e0e0e0;border-top-color:#f15a24;border-radius:50%;animation:spin 1s linear infinite;"></div>
-  </div>
+<div id="senai-chat-container" data-react-app-url="<?php echo s($reactappurl); ?>" style="height:100vh;width:100%;overflow:hidden;background:#ffffff;">
+    <iframe
+        id="senai-chat-iframe"
+        title="SEN.AI Chat"
+        src=""
+        allow="clipboard-write"
+        style="width:100%;height:100%;border:none;display:block;background:#f5f5f5;"
+    ></iframe>
 </div>
 
-<style>
-@keyframes spin {
-  to { transform: rotate(360deg); }
-}
-html, body { margin:0; padding:0; height:100%; background:#fff; }
-#root { height:100%; }
-</style>
+<script>
+(function() {
+    var cfg = <?php echo json_encode($runtime, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE); ?>;
+    var iframe = document.getElementById('senai-chat-iframe');
 
-<?php if (!$jsfile): ?>
-  <script>
-    console.error('[SEN.AI] Vite manifest não encontrado/ inválido. Verifique /local/teste_dev/react/.vite/manifest.json e o build do React.');
-  </script>
-<?php else: ?>
-  <script type="module" src="<?php echo $CFG->wwwroot . '/local/teste_dev/react/' . $jsfile . '?v=' . time(); ?>"></script>
-<?php endif; ?>
+    function renderError(message) {
+        var html = '<!doctype html><html><body style="margin:0;font-family:Arial,sans-serif;background:#f8fafc;color:#111827;">' +
+            '<div style="display:flex;align-items:center;justify-content:center;height:100%;padding:24px;text-align:center;">' +
+            '<div><h3 style="margin:0 0 8px;">Nao foi possivel abrir o chat</h3>' +
+            '<p style="margin:0;color:#4b5563;">' + String(message || 'Erro inesperado.') + '</p></div></div></body></html>';
+        iframe.setAttribute('srcdoc', html);
+    }
 
+    function buildUrlWithToken(baseUrl, token) {
+        var separator = baseUrl.indexOf('?') === -1 ? '?' : '&';
+        return baseUrl + separator + 'moodle_token=' + encodeURIComponent(token);
+    }
+
+    function fetchToken() {
+        return fetch(cfg.generateTokenUrl, {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: {
+                'X-Requested-With': 'XMLHttpRequest',
+                'Accept': 'application/json'
+            }
+        }).then(function(response) {
+            if (!response.ok) {
+                throw new Error('Falha ao gerar token (' + response.status + ').');
+            }
+            return response.json();
+        }).then(function(data) {
+            if (!data || !data.moodle_token) {
+                throw new Error('Resposta de token invalida.');
+            }
+            return data.moodle_token;
+        });
+    }
+
+    function openChat() {
+        var reactUrl = (cfg.reactAppUrl || '').trim();
+        if (!reactUrl) {
+            renderError('react_app_url nao configurada no plugin.');
+            return;
+        }
+
+        fetchToken().then(function(token) {
+            var mode = String(cfg.tokenTransport || 'query').toLowerCase();
+            iframe.removeAttribute('srcdoc');
+
+            if (mode === 'postmessage') {
+                iframe.setAttribute('src', reactUrl);
+                iframe.onload = function() {
+                    try {
+                        var origin = new URL(reactUrl).origin;
+                        iframe.contentWindow.postMessage({
+                            type: 'MOODLE_TOKEN',
+                            token: token
+                        }, origin);
+                    } catch (e) {
+                        iframe.setAttribute('src', buildUrlWithToken(reactUrl, token));
+                    }
+                    iframe.onload = null;
+                };
+                return;
+            }
+
+            iframe.setAttribute('src', buildUrlWithToken(reactUrl, token));
+        }).catch(function(err) {
+            renderError((err && err.message) || 'Falha de autenticacao.');
+        });
+    }
+
+    openChat();
+})();
+</script>
 <?php
 echo $OUTPUT->footer();

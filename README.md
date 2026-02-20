@@ -1,55 +1,97 @@
-# local_teste_dev — Atualizar React e Gerar ZIP
+# local_teste_dev - Moodle launcher for external React chat
 
-Este README descreve o fluxo para atualizar o build do React (aluno-app) dentro do plugin Moodle `local_teste_dev` e gerar o ZIP de instalação.
+This plugin no longer serves a local React bundle. It is now a Moodle launcher that:
 
-## Pré-requisitos
-- Node.js + npm instalados
-- Acesso ao repositório React (aluno-app)
-- Acesso à pasta do plugin `local_teste_dev`
+1. renders the floating chat button;
+2. generates short-lived `moodle_token` JWT for logged users;
+3. opens the external React app in an iframe.
 
-## Caminhos usados
-- React (source): `C:\Users\DOM\Documents\Sen.AI\aluno-app`
-- Build React (dist): `C:\Users\DOM\Documents\Sen.AI\aluno-app\dist`
-- Plugin Moodle: `C:\Users\DOM\Downloads\local_teste_dev_v2100020300\local_teste_dev`
+## Architecture
 
-## Passo a passo
+1. User clicks floating button (`amd/src/handshake.js`).
+2. Frontend calls `GET /local/teste_dev/ajax/generate_token.php`.
+3. Plugin validates Moodle session via `require_login()`.
+4. Plugin returns:
 
-### 1) Gerar o build do React
-No PowerShell, dentro do repo do React:
-
-```powershell
-cd "C:\Users\DOM\Documents\Sen.AI\aluno-app"
-npm install
-npm run build
+```json
+{
+  "moodle_token": "<jwt>",
+  "expires_in": 120,
+  "token_type": "Bearer"
+}
 ```
 
-Confirme que o build criou:
-- `dist\.vite\manifest.json`
-- `dist\assets\*` (JS/CSS)
+5. Iframe opens external React app URL:
+- query mode: `https://chat.example.com/?moodle_token=...`
+- postMessage mode: send `{type:"MOODLE_TOKEN", token:"..."}` after iframe load.
 
-### 2) Substituir o build dentro do plugin
-Remova o conteúdo antigo de `react\` no plugin e copie o novo `dist\`:
+## Moodle plugin settings
 
-```powershell
-Remove-Item -Recurse -Force "C:\Users\DOM\Downloads\local_teste_dev_v2100020300\local_teste_dev\react\*"
-Copy-Item -Recurse -Force "C:\Users\DOM\Documents\Sen.AI\aluno-app\dist\*" "C:\Users\DOM\Downloads\local_teste_dev_v2100020300\local_teste_dev\react\"
+Go to `Site administration > Plugins > Local plugins > SEN.Ai Chat`.
+
+### Runtime / iframe
+
+1. `react_app_url`: external React app URL (required).
+2. `allowed_iframe_origins`: optional allowed origins list (line or comma separated).
+3. `token_transport`:
+- `query` (migration-safe default)
+- `postmessage` (recommended)
+
+### JWT
+
+1. `jwt_alg`: `HS256` or `RS256`.
+2. `jwt_hs256_secret`: required for HS256.
+3. `jwt_rs256_private_key`: required for RS256 (PEM private key).
+4. `jwt_audience`: `aud` claim expected by backend.
+5. `jwt_ttl_seconds`: token TTL in seconds (plugin enforces 60-180).
+
+## Environment-specific config (optional via config.php)
+
+You can override settings per environment without changing plugin DB settings:
+
+```php
+$CFG->local_teste_dev_react_app_url = 'https://chat.example.com/';
+$CFG->local_teste_dev_allowed_iframe_origins = "https://chat.example.com\nhttps://chat-staging.example.com";
+$CFG->local_teste_dev_token_transport = 'postmessage';
+
+$CFG->local_teste_dev_jwt_alg = 'HS256';
+$CFG->local_teste_dev_jwt_hs256_secret = 'CHANGE_ME';
+$CFG->local_teste_dev_jwt_audience = 'senai-chat';
+$CFG->local_teste_dev_jwt_ttl_seconds = 120;
 ```
 
-### 3) Gerar o ZIP do plugin
-Compacte a pasta inteira do plugin:
+For RS256:
 
-```powershell
-Compress-Archive -Path "C:\Users\DOM\Downloads\local_teste_dev_v2100020300\local_teste_dev\*" `
-  -DestinationPath "C:\Users\DOM\Downloads\local_teste_dev_v2100020300\local_teste_dev_v2100020300.zip" `
-  -Force
+```php
+$CFG->local_teste_dev_jwt_alg = 'RS256';
+$CFG->local_teste_dev_jwt_rs256_private_key = "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----";
 ```
 
-## Instalação no Moodle
-1. Administração do site → Plugins → Instalar plugins  
-2. Envie o ZIP gerado  
-3. Conclua o upgrade  
-4. Limpe os caches se o Moodle solicitar
+## Staging validation checklist
 
-## Observações
-- O plugin carrega o React a partir de `react/.vite/manifest.json`.
-- Sem novo build, o plugin continuará servindo o bundle antigo.
+1. Configure `react_app_url`.
+2. Configure JWT algorithm + key/secret.
+3. Purge Moodle caches.
+4. Open any Moodle page and click floating chat button.
+5. Confirm request `ajax/generate_token.php` returns 200 for logged users.
+6. Confirm iframe origin is external React host.
+7. Confirm chat endpoints work end-to-end against backend auth (`/auth/moodle/exchange` and protected `/chat/*`).
+8. Confirm guest or logged-out access to token endpoint is denied.
+
+## Troubleshooting
+
+### Iframe blocked
+
+1. React hosting must allow Moodle domain in CSP `frame-ancestors`.
+2. Do not send `X-Frame-Options: DENY` for chat pages.
+
+### Token exchange fails
+
+1. Verify backend JWT validation algorithm matches plugin setting (`HS256` or `RS256`).
+2. Verify issuer/audience values expected by backend.
+3. Verify server clocks are synchronized (short TTL).
+
+### CORS
+
+Token generation is same-origin (Moodle page -> Moodle endpoint), so CORS is usually not needed there.
+If backend performs cross-origin checks for exchange/chat, allow the React app origin.
