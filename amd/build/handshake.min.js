@@ -17,9 +17,22 @@ define(['jquery'], function($) {
         return origins;
     }
 
-    function buildUrlWithToken(baseUrl, token) {
-        var separator = baseUrl.indexOf('?') === -1 ? '?' : '&';
-        return baseUrl + separator + 'moodle_token=' + encodeURIComponent(token);
+    function buildUrlWithToken(baseUrl, token, sessionId) {
+        try {
+            var url = new URL(baseUrl, window.location.href);
+            url.searchParams.set('moodle_token', token);
+            if (sessionId) {
+                url.searchParams.set('session_id', sessionId);
+            }
+            return url.toString();
+        } catch (e) {
+            var separator = baseUrl.indexOf('?') === -1 ? '?' : '&';
+            var out = baseUrl + separator + 'moodle_token=' + encodeURIComponent(token);
+            if (sessionId) {
+                out += '&session_id=' + encodeURIComponent(sessionId);
+            }
+            return out;
+        }
     }
 
     function renderFrameError(message) {
@@ -29,6 +42,10 @@ define(['jquery'], function($) {
             '<div style="display:flex;align-items:center;justify-content:center;height:100%;padding:24px;text-align:center;">' +
             '<div><h3 style="margin:0 0 8px;">Nao foi possivel abrir o chat</h3>' +
             '<p style="margin:0;color:#4b5563;">' + safe + '</p></div></div></body></html>';
+    }
+
+    function getLauncherRobotIcon() {
+        return '🤖';
     }
 
     return {
@@ -52,18 +69,19 @@ define(['jquery'], function($) {
             var allowedOrigins = parseOrigins(cfg.allowedOrigins, chatUrl);
             var isOpen = false;
             var iframeLoaded = false;
+            var latestChatRoute = '';
 
             $('body').append(
                 '<div id="chat-ia-container" style="position:fixed;bottom:20px;right:20px;z-index:9999;">' +
-                    '<button id="btn-chat-ia" style="background:linear-gradient(135deg,#f15a24 0%,#e04a18 100%);color:white;border:none;width:60px;height:60px;border-radius:50%;cursor:pointer;box-shadow:0 4px 15px rgba(241,90,36,0.4);display:flex;align-items:center;justify-content:center;font-size:22px;transition:all .3s ease;">AI</button>' +
+                    '<button id="btn-chat-ia" style="background:linear-gradient(135deg,#f15a24 0%,#e04a18 100%);color:white;border:none;width:60px;height:60px;border-radius:50%;cursor:pointer;box-shadow:0 4px 15px rgba(241,90,36,0.4);display:flex;align-items:center;justify-content:center;font-size:24px;transition:all .3s ease;">' + getLauncherRobotIcon() + '</button>' +
                     '<div id="chat-ia-tooltip" style="position:absolute;bottom:70px;right:0;background:#333;color:white;padding:8px 12px;border-radius:6px;font-size:13px;white-space:nowrap;opacity:0;transition:opacity .3s ease;pointer-events:none;">Abrir Chat IA</div>' +
                 '</div>' +
                 '<div id="chat-ia-window" style="position:fixed;bottom:90px;right:20px;width:400px;height:600px;background:white;border-radius:16px;box-shadow:0 10px 40px rgba(0,0,0,0.2);z-index:9998;display:none;flex-direction:column;overflow:hidden;">' +
                     '<div id="chat-ia-header" style="background:linear-gradient(135deg,#f15a24 0%,#e04a18 100%);color:white;padding:12px 16px;display:flex;align-items:center;justify-content:space-between;flex-shrink:0;">' +
                         '<div style="display:flex;align-items:center;gap:10px;"><span style="font-weight:600;font-size:14px;">SEN.AI - Chat</span></div>' +
                         '<div style="display:flex;align-items:center;gap:8px;">' +
-                            '<button id="btn-expand-chat" title="Abrir em nova aba" style="background:rgba(255,255,255,0.2);border:none;color:white;width:32px;height:32px;border-radius:6px;cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:14px;transition:background .2s;">[]</button>' +
-                            '<button id="btn-minimize-chat" title="Minimizar" style="background:rgba(255,255,255,0.2);border:none;color:white;width:32px;height:32px;border-radius:6px;cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:18px;transition:background .2s;">-</button>' +
+                            '<button id="btn-expand-chat" title="Abrir em nova aba" style="background:rgba(255,255,255,0.2);border:none;color:white;width:32px;height:32px;border-radius:6px;cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:16px;transition:background .2s;">⛶</button>' +
+                            '<button id="btn-minimize-chat" title="Minimizar" style="background:rgba(255,255,255,0.2);border:none;color:white;width:32px;height:32px;border-radius:6px;cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:18px;transition:background .2s;">−</button>' +
                         '</div>' +
                     '</div>' +
                     '<iframe id="chat-ia-iframe" src="" style="flex:1;width:100%;border:none;background:#f5f5f5;" allow="clipboard-write"></iframe>' +
@@ -109,7 +127,10 @@ define(['jquery'], function($) {
                     if (!data || !data.moodle_token) {
                         throw new Error('Resposta de token invalida.');
                     }
-                    return data.moodle_token;
+                    return {
+                        moodleToken: data.moodle_token,
+                        sessionId: typeof data.session_id === 'string' ? data.session_id : ''
+                    };
                 });
             }
 
@@ -132,26 +153,75 @@ define(['jquery'], function($) {
                 }
             }
 
+            function normalizeRoute(route) {
+                if (!route || !chatUrl) {
+                    return '';
+                }
+
+                try {
+                    var base = new URL(chatUrl);
+                    var parsed = new URL(String(route), base);
+                    if (parsed.origin !== base.origin) {
+                        return '';
+                    }
+                    return parsed.pathname + parsed.search + parsed.hash;
+                } catch (e) {
+                    return '';
+                }
+            }
+
+            function buildExpandedUrl(token) {
+                if (!latestChatRoute) {
+                    return buildUrlWithToken(chatUrl, token);
+                }
+
+                try {
+                    var base = new URL(chatUrl);
+                    var expanded = new URL(latestChatRoute, base);
+                    if (expanded.origin !== base.origin) {
+                        return buildUrlWithToken(chatUrl, token);
+                    }
+                    expanded.searchParams.set('moodle_token', token);
+                    return expanded.toString();
+                } catch (e) {
+                    return buildUrlWithToken(chatUrl, token);
+                }
+            }
+
+            function notifyExpandToIframe(iframeEl, expandedUrl) {
+                if (!iframeEl || !iframeEl.contentWindow || !chatUrl) {
+                    return;
+                }
+
+                try {
+                    iframeEl.contentWindow.postMessage({
+                        type: 'MOODLE_CHAT_EXPAND_CLICKED',
+                        expanded: true,
+                        expandedUrl: expandedUrl
+                    }, new URL(chatUrl).origin);
+                } catch (e) {}
+            }
+
             function loadExternalChat(iframeEl, forceQuery) {
                 if (!chatUrl) {
                     iframeEl.setAttribute('srcdoc', renderFrameError('react_app_url nao configurada no plugin.'));
                     return Promise.resolve();
                 }
 
-                return getToken().then(function(token) {
+                return getToken().then(function(auth) {
                     var useQuery = forceQuery || tokenTransport !== 'postmessage';
                     if (useQuery) {
                         iframeEl.removeAttribute('srcdoc');
-                        iframeEl.setAttribute('src', buildUrlWithToken(chatUrl, token));
+                        iframeEl.setAttribute('src', buildUrlWithToken(chatUrl, auth.moodleToken, auth.sessionId));
                         return;
                     }
 
                     iframeEl.removeAttribute('srcdoc');
                     iframeEl.setAttribute('src', chatUrl);
                     iframeEl.onload = function() {
-                        var sent = postTokenToIframe(iframeEl, token);
+                        var sent = postTokenToIframe(iframeEl, auth.moodleToken);
                         if (!sent) {
-                            iframeEl.setAttribute('src', buildUrlWithToken(chatUrl, token));
+                            iframeEl.setAttribute('src', buildUrlWithToken(chatUrl, auth.moodleToken, auth.sessionId));
                         }
                         iframeEl.onload = null;
                     };
@@ -159,6 +229,17 @@ define(['jquery'], function($) {
                     iframeEl.setAttribute('srcdoc', renderFrameError(err.message || 'Erro de autenticacao.'));
                 });
             }
+
+            window.addEventListener('message', function(event) {
+                if (allowedOrigins.indexOf(event.origin) === -1) {
+                    return;
+                }
+
+                var data = event.data || {};
+                if (data.type === 'CHAT_ROUTE_UPDATE' && typeof data.route === 'string') {
+                    latestChatRoute = normalizeRoute(data.route);
+                }
+            });
 
             $('#btn-chat-ia').on('mouseenter', function() {
                 if (!isOpen) {
@@ -185,11 +266,11 @@ define(['jquery'], function($) {
             $('#btn-chat-ia').on('click', function() {
                 if (isOpen) {
                     $('#chat-ia-window').css('display', 'none');
-                    $(this).text('AI');
+                    $(this).html(getLauncherRobotIcon());
                     isOpen = false;
                 } else {
                     $('#chat-ia-window').css('display', 'flex');
-                    $(this).text('X');
+                    $(this).text('✕');
                     if (!iframeLoaded) {
                         var iframeEl = document.getElementById('chat-ia-iframe');
                         loadExternalChat(iframeEl, false);
@@ -202,7 +283,7 @@ define(['jquery'], function($) {
 
             $('#btn-minimize-chat').on('click', function() {
                 $('#chat-ia-window').css('display', 'none');
-                $('#btn-chat-ia').text('AI');
+                $('#btn-chat-ia').html(getLauncherRobotIcon());
                 isOpen = false;
             });
 
@@ -210,8 +291,11 @@ define(['jquery'], function($) {
                 if (!chatUrl) {
                     return;
                 }
-                getToken().then(function(token) {
-                    window.open(buildUrlWithToken(chatUrl, token), '_blank');
+                getToken().then(function(auth) {
+                    var expandedUrl = buildExpandedUrl(auth.moodleToken);
+                    var iframeEl = document.getElementById('chat-ia-iframe');
+                    notifyExpandToIframe(iframeEl, expandedUrl);
+                    window.open(expandedUrl, '_blank');
                 }).catch(function() {
                     var iframeEl = document.getElementById('chat-ia-iframe');
                     if (iframeEl) {

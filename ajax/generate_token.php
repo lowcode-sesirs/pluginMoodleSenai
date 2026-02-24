@@ -202,6 +202,7 @@ try {
 
     echo json_encode([
         'moodle_token' => $token,
+        'session_id' => session_id(),
         'expires_in' => $ttl,
         'token_type' => 'Bearer',
     ]);
