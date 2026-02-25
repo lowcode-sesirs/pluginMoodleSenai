@@ -1,7 +1,6 @@
-<?php
+﻿<?php
 /**
- * Gera um token temporário para autenticação no chat React.
- * O token contém dados do usuário codificados em base64 + assinatura.
+ * Gera moodle_token JWT curto para autenticacao no React externo.
  */
 
 define('AJAX_SCRIPT', true);
@@ -9,64 +8,208 @@ define('NO_DEBUG_DISPLAY', true);
 
 require_once(__DIR__ . '/../../../config.php');
 
+// Config local do plugin (fora de versionamento idealmente).
+$localconfig = [];
+$localconfigpath = __DIR__ . '/../local_config.php';
+if (is_readable($localconfigpath)) {
+    $loadedconfig = require($localconfigpath);
+    if (is_array($loadedconfig)) {
+        $localconfig = $loadedconfig;
+    }
+}
+
 while (ob_get_level()) {
     ob_end_clean();
 }
 
 header('Content-Type: application/json; charset=utf-8');
 
+/**
+ * Codificacao base64url sem padding.
+ *
+ * @param string $input
+ * @return string
+ */
+function local_teste_dev_base64url_encode(string $input): string {
+    return rtrim(strtr(base64_encode($input), '+/', '-_'), '=');
+}
+
+/**
+ * Cria JWT HS256.
+ *
+ * @param array $claims
+ * @param string $secret
+ * @return string
+ */
+function local_teste_dev_jwt_hs256(array $claims, string $secret): string {
+    $header = ['typ' => 'JWT', 'alg' => 'HS256'];
+    $headerb64 = local_teste_dev_base64url_encode(json_encode($header, JSON_UNESCAPED_SLASHES));
+    $payloadb64 = local_teste_dev_base64url_encode(json_encode($claims, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+    $signinginput = $headerb64 . '.' . $payloadb64;
+    $signature = hash_hmac('sha256', $signinginput, $secret, true);
+    return $signinginput . '.' . local_teste_dev_base64url_encode($signature);
+}
+
+/**
+ * Cria JWT RS256.
+ *
+ * @param array $claims
+ * @param string $privatekeypem
+ * @return string
+ */
+function local_teste_dev_jwt_rs256(array $claims, string $privatekeypem): string {
+    $header = ['typ' => 'JWT', 'alg' => 'RS256'];
+    $headerb64 = local_teste_dev_base64url_encode(json_encode($header, JSON_UNESCAPED_SLASHES));
+    $payloadb64 = local_teste_dev_base64url_encode(json_encode($claims, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+    $signinginput = $headerb64 . '.' . $payloadb64;
+
+    $privatekey = openssl_pkey_get_private($privatekeypem);
+    if (!$privatekey) {
+        throw new Exception('invalid_private_key');
+    }
+
+    $signature = '';
+    $ok = openssl_sign($signinginput, $signature, $privatekey, OPENSSL_ALGO_SHA256);
+    openssl_free_key($privatekey);
+
+    if (!$ok) {
+        throw new Exception('signing_failed');
+    }
+
+    return $signinginput . '.' . local_teste_dev_base64url_encode($signature);
+}
+
 try {
-    // Verifica se o usuário está logado
-    require_login();
-    
-    if (isguestuser()) {
-        echo json_encode([
-            'success' => false,
-            'error' => 'guest_not_allowed'
-        ]);
+    try {
+        require_login();
+    } catch (Throwable $e) {
+        http_response_code(401);
+        echo json_encode(['error' => 'authentication_required']);
+        exit;
+    }
+
+    if (!isloggedin() || isguestuser()) {
+        http_response_code(401);
+        echo json_encode(['error' => 'authentication_required']);
         exit;
     }
 
     global $USER, $CFG;
 
-    // Dados do payload
-    $payload = [
-        'userid' => (int)$USER->id,
-        'username' => $USER->username,
-        'fullname' => fullname($USER),
-        'email' => $USER->email,
-        'iat' => time(),
-        'exp' => time() + 3600, // Token válido por 1 hora
-        'iss' => $CFG->wwwroot
+    $pluginconfig = get_config('local_teste_dev');
+
+    $alg = 'HS256';
+    if (!empty($CFG->local_teste_dev_jwt_alg)) {
+        $alg = strtoupper((string)$CFG->local_teste_dev_jwt_alg);
+    } else if (!empty($pluginconfig->jwt_alg)) {
+        $alg = strtoupper((string)$pluginconfig->jwt_alg);
+    } else if (!empty($localconfig['jwt_alg'])) {
+        $alg = strtoupper((string)$localconfig['jwt_alg']);
+    }
+
+    $ttl = 120;
+    if (!empty($CFG->local_teste_dev_jwt_ttl_seconds)) {
+        $ttl = (int)$CFG->local_teste_dev_jwt_ttl_seconds;
+    } else if (!empty($pluginconfig->jwt_ttl_seconds)) {
+        $ttl = (int)$pluginconfig->jwt_ttl_seconds;
+    } else if (!empty($localconfig['jwt_ttl_seconds'])) {
+        $ttl = (int)$localconfig['jwt_ttl_seconds'];
+    }
+    if ($ttl < 60) {
+        $ttl = 60;
+    }
+    if ($ttl > 180) {
+        $ttl = 180;
+    }
+
+    $aud = 'senai-chat';
+    if (!empty($CFG->local_teste_dev_jwt_audience)) {
+        $aud = trim((string)$CFG->local_teste_dev_jwt_audience);
+    } else if (!empty($pluginconfig->jwt_audience)) {
+        $aud = trim((string)$pluginconfig->jwt_audience);
+    } else if (!empty($localconfig['jwt_audience'])) {
+        $aud = trim((string)$localconfig['jwt_audience']);
+    }
+
+    $now = time();
+
+    $firstname = trim((string)($USER->firstname ?? ''));
+    $lastname = trim((string)($USER->lastname ?? ''));
+    $name = trim($firstname . ' ' . $lastname);
+    if ($name === '') {
+        $name = trim(fullname($USER));
+    }
+    if ($name === '') {
+        $name = trim((string)$USER->email);
+    }
+    if ($name === '') {
+        $name = (string)$USER->id;
+    }
+
+    $roles = [];
+    if (is_siteadmin($USER)) {
+        $roles[] = 'siteadmin';
+    }
+
+    $claims = [
+        'iss' => $CFG->wwwroot,
+        'aud' => $aud,
+        'iat' => $now,
+        'exp' => $now + $ttl,
+        'jti' => bin2hex(random_bytes(16)),
+        'sub' => (string)$USER->id,
+        'email' => (string)$USER->email,
+        'name' => $name,
+        'roles' => $roles,
     ];
 
-    // Codifica o payload
-    $payload_json = json_encode($payload);
-    $payload_b64 = rtrim(strtr(base64_encode($payload_json), '+/', '-_'), '=');
+    $token = '';
+    if ($alg === 'RS256') {
+        $privatekeypem = '';
+        if (!empty($CFG->local_teste_dev_jwt_rs256_private_key)) {
+            $privatekeypem = (string)$CFG->local_teste_dev_jwt_rs256_private_key;
+        } else if (!empty($pluginconfig->jwt_rs256_private_key)) {
+            $privatekeypem = (string)$pluginconfig->jwt_rs256_private_key;
+        } else if (!empty($localconfig['jwt_rs256_private_key'])) {
+            $privatekeypem = (string)$localconfig['jwt_rs256_private_key'];
+        }
 
-    // Cria assinatura simples usando o sesskey como salt
-    $secret = $CFG->passwordsaltmain ?? 'moodle_chat_secret';
-    $signature = hash_hmac('sha256', $payload_b64, $secret);
-    $signature_b64 = rtrim(strtr(base64_encode($signature), '+/', '-_'), '=');
+        if (trim($privatekeypem) === '' && !empty($localconfig['jwt_rs256_private_key_b64'])) {
+            $privatekeyraw = preg_replace('/\s+/', '', (string)$localconfig['jwt_rs256_private_key_b64']);
+            $privatekeypem = "-----BEGIN PRIVATE KEY-----\n"
+                . trim(chunk_split($privatekeyraw, 64, "\n"))
+                . "\n-----END PRIVATE KEY-----";
+        }
 
-    // Token final: payload.signature
-    $token = $payload_b64 . '.' . $signature_b64;
+        if (trim($privatekeypem) === '') {
+            throw new Exception('missing_rs256_private_key');
+        }
+        $token = local_teste_dev_jwt_rs256($claims, $privatekeypem);
+    } else {
+        $secret = '';
+        if (!empty($CFG->local_teste_dev_jwt_hs256_secret)) {
+            $secret = (string)$CFG->local_teste_dev_jwt_hs256_secret;
+        } else if (!empty($pluginconfig->jwt_hs256_secret)) {
+            $secret = (string)$pluginconfig->jwt_hs256_secret;
+        } else if (!empty($localconfig['jwt_hs256_secret'])) {
+            $secret = (string)$localconfig['jwt_hs256_secret'];
+        }
+        if (trim($secret) === '') {
+            throw new Exception('missing_hs256_secret');
+        }
+        $token = local_teste_dev_jwt_hs256($claims, $secret);
+    }
 
     echo json_encode([
-        'success' => true,
-        'token' => $token,
-        'user' => [
-            'id' => (int)$USER->id,
-            'fullname' => fullname($USER)
-        ],
-        'expires_in' => 3600
+        'moodle_token' => $token,
+        'session_id' => session_id(),
+        'expires_in' => $ttl,
+        'token_type' => 'Bearer',
     ]);
-
-} catch (Exception $e) {
-    http_response_code(401);
+} catch (Throwable $e) {
+    http_response_code(500);
     echo json_encode([
-        'success' => false,
-        'error' => 'authentication_required'
+        'error' => 'token_generation_failed',
     ]);
 }
 exit;
