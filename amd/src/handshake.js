@@ -203,11 +203,16 @@ define(['jquery'], function($) {
                 }
 
                 try {
+                    var targetOrigin = new URL(chatUrl).origin;
                     iframeEl.contentWindow.postMessage({
                         type: 'MOODLE_CHAT_EXPAND_CLICKED',
                         expanded: true,
                         expandedUrl: expandedUrl
-                    }, new URL(chatUrl).origin);
+                    }, targetOrigin);
+                    iframeEl.contentWindow.postMessage({
+                        type: 'CHAT_EXPANDED',
+                        ts: Date.now()
+                    }, targetOrigin);
                 } catch (e) {}
             }
 

@@ -2,7 +2,7 @@
 defined('MOODLE_INTERNAL') || die();
 
 $plugin->component = 'local_teste_dev';
-$plugin->version   =   2200013031;
-$plugin->release   =   'v2200013031';
+$plugin->version   =   2200013032;
+$plugin->release   =   'v2200013032';
 $plugin->requires  = 2022041900;
 $plugin->maturity  = MATURITY_STABLE;
