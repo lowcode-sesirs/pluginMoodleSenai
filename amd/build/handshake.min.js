@@ -48,6 +48,15 @@ define(['jquery'], function($) {
         return '🤖';
     }
 
+    function escapeHtml(value) {
+        return String(value || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
     return {
         init: function(cfg) {
             try {
@@ -202,6 +211,42 @@ define(['jquery'], function($) {
                 } catch (e) {}
             }
 
+            function closeImageLightbox() {
+                $('#senai-chat-lightbox').remove();
+                $('body').css('overflow', '');
+            }
+
+            function openImageLightbox(image) {
+                var url = image && typeof image.url === 'string' ? image.url.trim() : '';
+                if (!url) {
+                    return;
+                }
+                var alt = image && typeof image.alt === 'string' ? image.alt : '';
+                var title = image && typeof image.title === 'string' ? image.title : '';
+
+                closeImageLightbox();
+                $('body').css('overflow', 'hidden');
+
+                $('body').append(
+                    '<div id="senai-chat-lightbox" style="position:fixed;top:0;right:0;bottom:0;left:0;z-index:10001;background:rgba(17,24,39,.82);display:flex;align-items:center;justify-content:center;padding:24px;">' +
+                        '<div style="position:relative;max-width:96vw;max-height:92vh;display:flex;flex-direction:column;gap:10px;">' +
+                            '<button type="button" id="senai-chat-lightbox-close" aria-label="Fechar imagem" style="align-self:flex-end;background:#ffffff;color:#111827;border:none;border-radius:999px;padding:8px 14px;cursor:pointer;font-weight:600;">Fechar</button>' +
+                            '<div style="background:#fff;border-radius:12px;padding:12px;box-shadow:0 20px 50px rgba(0,0,0,.35);">' +
+                                '<img src="' + escapeHtml(url) + '" alt="' + escapeHtml(alt) + '" title="' + escapeHtml(title) + '" style="display:block;max-width:92vw;max-height:78vh;width:auto;height:auto;border-radius:8px;">' +
+                            '</div>' +
+                            (title ? '<div style="color:#fff;font-size:14px;line-height:1.4;text-align:center;">' + escapeHtml(title) + '</div>' : '') +
+                        '</div>' +
+                    '</div>'
+                );
+
+                $('#senai-chat-lightbox').on('click', function(e) {
+                    if (e.target === this) {
+                        closeImageLightbox();
+                    }
+                });
+                $('#senai-chat-lightbox-close').on('click', closeImageLightbox);
+            }
+
             function loadExternalChat(iframeEl, forceQuery) {
                 if (!chatUrl) {
                     iframeEl.setAttribute('srcdoc', renderFrameError('react_app_url nao configurada no plugin.'));
@@ -238,6 +283,10 @@ define(['jquery'], function($) {
                 var data = event.data || {};
                 if (data.type === 'CHAT_ROUTE_UPDATE' && typeof data.route === 'string') {
                     latestChatRoute = normalizeRoute(data.route);
+                    return;
+                }
+                if (data.type === 'CHAT_IMAGE_LIGHTBOX_OPEN' && data.image && typeof data.image === 'object') {
+                    openImageLightbox(data.image);
                 }
             });
 
