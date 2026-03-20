@@ -79,6 +79,7 @@ define(['jquery'], function($) {
             var isOpen = false;
             var iframeLoaded = false;
             var latestChatRoute = '';
+            var latestChatRouteStorageKey = 'senai_chat_latest_route';
 
             $('body').append(
                 '<div id="chat-ia-container" style="position:fixed;bottom:20px;right:20px;z-index:9999;">' +
@@ -102,21 +103,30 @@ define(['jquery'], function($) {
                 var windowHeight = $(window).height();
                 if (windowWidth < 500) {
                     $('#chat-ia-window').css({
-                        'width': 'calc(100vw - 40px)',
-                        'height': 'calc(100vh - 120px)',
-                        'bottom': '90px',
-                        'right': '20px',
-                        'left': '20px'
+                        'width': 'calc(100vw - 24px)',
+                        'height': 'auto',
+                        'top': '16px',
+                        'bottom': '16px',
+                        'right': '12px',
+                        'left': '12px'
                     });
                 } else {
                     $('#chat-ia-window').css({
                         'width': '400px',
                         'height': Math.min(600, windowHeight - 150) + 'px',
+                        'top': 'auto',
                         'bottom': '90px',
                         'right': '20px',
                         'left': 'auto'
                     });
                 }
+                syncLauncherVisibility();
+            }
+
+            function syncLauncherVisibility() {
+                var isMobile = $(window).width() < 500;
+                var shouldHideLauncher = isMobile && isOpen;
+                $('#chat-ia-container').css('display', shouldHideLauncher ? 'none' : 'block');
             }
 
             function getToken() {
@@ -179,6 +189,63 @@ define(['jquery'], function($) {
                 }
             }
 
+            function loadPersistedChatRoute() {
+                try {
+                    var stored = sessionStorage.getItem(latestChatRouteStorageKey);
+                    if (typeof stored !== 'string') {
+                        stored = '';
+                    }
+                } catch (e) {
+                    stored = '';
+                }
+
+                if (!stored) {
+                    try {
+                        stored = localStorage.getItem(latestChatRouteStorageKey) || '';
+                    } catch (e) {
+                        stored = '';
+                    }
+                }
+
+                return normalizeRoute(stored);
+            }
+
+            function persistChatRoute(route) {
+                try {
+                    if (!route) {
+                        sessionStorage.removeItem(latestChatRouteStorageKey);
+                    } else {
+                        sessionStorage.setItem(latestChatRouteStorageKey, route);
+                    }
+                } catch (e) {}
+
+                try {
+                    if (!route) {
+                        localStorage.removeItem(latestChatRouteStorageKey);
+                    } else {
+                        localStorage.setItem(latestChatRouteStorageKey, route);
+                    }
+                } catch (e) {}
+            }
+
+            function buildIframeNavigationUrl() {
+                if (!latestChatRoute) {
+                    return chatUrl;
+                }
+
+                try {
+                    var base = new URL(chatUrl);
+                    var routeUrl = new URL(latestChatRoute, base);
+                    if (routeUrl.origin !== base.origin) {
+                        return chatUrl;
+                    }
+                    routeUrl.searchParams.delete('moodle_token');
+                    return routeUrl.toString();
+                } catch (e) {
+                    return chatUrl;
+                }
+            }
+
             function buildExpandedUrl(token) {
                 if (!latestChatRoute) {
                     return buildUrlWithToken(chatUrl, token);
@@ -215,6 +282,8 @@ define(['jquery'], function($) {
                     }, targetOrigin);
                 } catch (e) {}
             }
+
+            latestChatRoute = loadPersistedChatRoute();
 
             function closeImageLightbox() {
                 $('#senai-chat-lightbox').remove();
@@ -262,16 +331,16 @@ define(['jquery'], function($) {
                     var useQuery = forceQuery || tokenTransport !== 'postmessage';
                     if (useQuery) {
                         iframeEl.removeAttribute('srcdoc');
-                        iframeEl.setAttribute('src', buildUrlWithToken(chatUrl, auth.moodleToken, auth.sessionId));
+                        iframeEl.setAttribute('src', buildExpandedUrl(auth.moodleToken));
                         return;
                     }
 
                     iframeEl.removeAttribute('srcdoc');
-                    iframeEl.setAttribute('src', chatUrl);
+                    iframeEl.setAttribute('src', buildIframeNavigationUrl());
                     iframeEl.onload = function() {
                         var sent = postTokenToIframe(iframeEl, auth.moodleToken);
                         if (!sent) {
-                            iframeEl.setAttribute('src', buildUrlWithToken(chatUrl, auth.moodleToken, auth.sessionId));
+                            iframeEl.setAttribute('src', buildExpandedUrl(auth.moodleToken));
                         }
                         iframeEl.onload = null;
                     };
@@ -288,6 +357,7 @@ define(['jquery'], function($) {
                 var data = event.data || {};
                 if (data.type === 'CHAT_ROUTE_UPDATE' && typeof data.route === 'string') {
                     latestChatRoute = normalizeRoute(data.route);
+                    persistChatRoute(latestChatRoute);
                     return;
                 }
                 if (data.type === 'CHAT_IMAGE_LIGHTBOX_OPEN' && data.image && typeof data.image === 'object') {
@@ -333,12 +403,14 @@ define(['jquery'], function($) {
                     isOpen = true;
                 }
                 $('#chat-ia-tooltip').css('opacity', '0');
+                syncLauncherVisibility();
             });
 
             $('#btn-minimize-chat').on('click', function() {
                 $('#chat-ia-window').css('display', 'none');
                 $('#btn-chat-ia').html(getLauncherRobotIcon());
                 isOpen = false;
+                syncLauncherVisibility();
             });
 
             $('#btn-expand-chat').on('click', function() {
