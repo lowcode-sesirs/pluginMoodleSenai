@@ -80,6 +80,7 @@ define(['jquery'], function($) {
             var iframeLoaded = false;
             var latestChatRoute = '';
             var latestChatRouteStorageKey = 'senai_chat_latest_route';
+            var latestChatSessionStorageKey = 'senai_chat_latest_session_id';
 
             $('body').append(
                 '<div id="chat-ia-container" style="position:fixed;bottom:20px;right:20px;z-index:9999;">' +
@@ -190,8 +191,9 @@ define(['jquery'], function($) {
             }
 
             function loadPersistedChatRoute() {
+                var stored = '';
                 try {
-                    var stored = sessionStorage.getItem(latestChatRouteStorageKey);
+                    stored = sessionStorage.getItem(latestChatRouteStorageKey);
                     if (typeof stored !== 'string') {
                         stored = '';
                     }
@@ -210,7 +212,29 @@ define(['jquery'], function($) {
                 return normalizeRoute(stored);
             }
 
-            function persistChatRoute(route) {
+            function loadPersistedChatSessionId() {
+                var stored = '';
+                try {
+                    stored = sessionStorage.getItem(latestChatSessionStorageKey);
+                    if (typeof stored !== 'string') {
+                        stored = '';
+                    }
+                } catch (e) {
+                    stored = '';
+                }
+
+                if (!stored) {
+                    try {
+                        stored = localStorage.getItem(latestChatSessionStorageKey) || '';
+                    } catch (e) {
+                        stored = '';
+                    }
+                }
+
+                return stored;
+            }
+
+            function persistChatRoute(route, sessionId) {
                 try {
                     if (!route) {
                         sessionStorage.removeItem(latestChatRouteStorageKey);
@@ -226,6 +250,37 @@ define(['jquery'], function($) {
                         localStorage.setItem(latestChatRouteStorageKey, route);
                     }
                 } catch (e) {}
+
+                try {
+                    if (!sessionId) {
+                        sessionStorage.removeItem(latestChatSessionStorageKey);
+                    } else {
+                        sessionStorage.setItem(latestChatSessionStorageKey, sessionId);
+                    }
+                } catch (e) {}
+
+                try {
+                    if (!sessionId) {
+                        localStorage.removeItem(latestChatSessionStorageKey);
+                    } else {
+                        localStorage.setItem(latestChatSessionStorageKey, sessionId);
+                    }
+                } catch (e) {}
+            }
+
+            function syncChatRouteWithSession(currentSessionId) {
+                var persistedSessionId = loadPersistedChatSessionId();
+                if (!currentSessionId) {
+                    return;
+                }
+                if (persistedSessionId && persistedSessionId !== currentSessionId) {
+                    latestChatRoute = '';
+                    persistChatRoute('', currentSessionId);
+                    return;
+                }
+                if (!persistedSessionId) {
+                    persistChatRoute(latestChatRoute, currentSessionId);
+                }
             }
 
             function buildIframeNavigationUrl() {
@@ -328,6 +383,7 @@ define(['jquery'], function($) {
                 }
 
                 return getToken().then(function(auth) {
+                    syncChatRouteWithSession(auth.sessionId);
                     var useQuery = forceQuery || tokenTransport !== 'postmessage';
                     if (useQuery) {
                         iframeEl.removeAttribute('srcdoc');
@@ -357,7 +413,7 @@ define(['jquery'], function($) {
                 var data = event.data || {};
                 if (data.type === 'CHAT_ROUTE_UPDATE' && typeof data.route === 'string') {
                     latestChatRoute = normalizeRoute(data.route);
-                    persistChatRoute(latestChatRoute);
+                    persistChatRoute(latestChatRoute, loadPersistedChatSessionId());
                     return;
                 }
                 if (data.type === 'CHAT_IMAGE_LIGHTBOX_OPEN' && data.image && typeof data.image === 'object') {
@@ -418,6 +474,7 @@ define(['jquery'], function($) {
                     return;
                 }
                 getToken().then(function(auth) {
+                    syncChatRouteWithSession(auth.sessionId);
                     var expandedUrl = buildExpandedUrl(auth.moodleToken);
                     var iframeEl = document.getElementById('chat-ia-iframe');
                     notifyExpandToIframe(iframeEl, expandedUrl);
